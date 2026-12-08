@@ -10599,6 +10599,29 @@ class TestGxfRead(unittest.TestCase):
                          'no alpha: the engine treats it as a full-frame clip')
         self.assertTrue(m.get_video_info(out['file']).get('has_audio'))
 
+    def test_sound_starts_at_the_in_mark(self):
+        # A K2 file's own figures (the whoosh, measured 2026-12-08): In at
+        # field 194, 960 samples a field, sound in blocks of 32,768 on a grid
+        # from field 0; block 2 says field 205 (its start, 204.8, rounded
+        # up). Block 1 really starts at 170.67, so 22,400 samples come off.
+        self.assertEqual(m._gxf_sound_skip(194, 960, 32768, 205), 22400)
+        # The grid is checked against block 2; a file that does not fit it
+        # is taken as it stands, from its first sample.
+        self.assertEqual(m._gxf_sound_skip(194, 960, 32768, 230), 0)
+        # One block only: the grid alone. In at 0: nothing to skip.
+        self.assertEqual(m._gxf_sound_skip(194, 960, 32768, None), 22400)
+        self.assertEqual(m._gxf_sound_skip(0, 960, 32768, 35), 0)
+
+    def test_sound_is_as_long_as_the_picture(self):
+        import json, subprocess
+        out = m.extract_gxf(self.one_track, os.path.join(self.tmp, 'h'), log=lambda *a: None)
+        probe = json.loads(subprocess.run([m._get_ffmpeg_path('ffprobe'), '-v', 'quiet', '-of', 'json',
+                                           '-count_packets', '-show_streams', out['file']],
+                                          capture_output=True, text=True, check=True).stdout)
+        audio = [s for s in probe['streams'] if s['codec_type'] == 'audio']
+        self.assertEqual({int(s['duration_ts']) for s in audio}, {10 * 1920},
+                         'ten frames of sound at 48 kHz, every track')
+
     def test_a_damaged_file_says_so_plainly(self):
         bad = os.path.join(self.tmp, 'Broken.gxf')
         with open(bad, 'wb') as f:

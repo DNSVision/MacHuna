@@ -8217,6 +8217,53 @@ def _gxf_key_codes(stream: dict) -> tuple:
     return (4, 1019) if stream.get('color_range') == 'pc' else (64, 940)
 
 
+def _gxf_sound_skip(in_unit: int, per_unit: int, block: int, second) -> int:
+    """How many samples of a GXF's first sound block come before its In mark.
+    A K2 stores sound in blocks of `block` samples on a grid from the start
+    of its timeline, each block stamped with the field its start falls on,
+    rounded up; the first block is stamped with the In mark instead, though
+    it starts on the grid before it (measured on a K2's file: In at field
+    194, block 2 at 205 = 204.8 rounded up, so block 1 starts at 170.67 and
+    22,400 samples, 0.47 s, come before the In mark; ffmpeg plays them, so
+    the sound came early). `second`: block 2's field, to check the grid; a
+    file that does not fit it is taken from its first sample."""
+    start = in_unit * per_unit
+    first = start // block * block
+    if second is not None and -(-(first + block) // per_unit) != second:
+        return 0
+    return start - first
+
+
+def _gxf_sound_trim(path: str, fill: dict, audio: dict):
+    """(skip, keep): samples to drop from the front of each sound track and
+    how many to keep (the picture's length), or (0, None) where the file
+    says too little to tell."""
+    import json
+    from fractions import Fraction
+    try:
+        rate = int(audio.get('sample_rate') or 48000)
+        tb = Fraction(audio.get('time_base') or '1/50')
+        per_unit = rate * tb
+        out = subprocess.run([_get_ffmpeg_path('ffprobe'), '-v', 'quiet', '-print_format', 'json',
+                              '-select_streams', 'a:0', '-read_intervals', '%+#2',
+                              '-show_entries', 'packet=pts,size', path],
+                             capture_output=True, text=True, encoding='utf-8',
+                             stdin=subprocess.DEVNULL)
+        packets = json.loads(out.stdout or '{}').get('packets') or []
+        keep = int(fill['duration_ts']) * per_unit if fill.get('duration_ts') else None
+        if per_unit.denominator != 1 or not packets:
+            return 0, int(keep) if keep is not None and keep.denominator == 1 else None
+        width = {'pcm_s16le': 2, 'pcm_s16be': 2, 'pcm_s24le': 3, 'pcm_s24be': 3,
+                 'pcm_s32le': 4}.get(audio.get('codec_name'), 0) * int(audio.get('channels') or 1)
+        block = int(packets[0]['size']) // width if width else 0
+        in_unit = int(fill.get('start_pts') or packets[0].get('pts') or 0)
+        second = int(packets[1]['pts']) if len(packets) > 1 else None
+        skip = _gxf_sound_skip(in_unit, int(per_unit), block, second) if block else 0
+        return skip, int(keep) if keep is not None else None
+    except (ValueError, KeyError, TypeError, ZeroDivisionError):
+        return 0, None
+
+
 def extract_gxf(path: str, out_dir: str, log=print) -> dict:
     """Unpack a Grass Valley K2 GXF into `out_dir` as `<name>.mov`: ProRes
     4444 at 10 bits with the second video track as its alpha (none when the
@@ -8285,7 +8332,17 @@ def extract_gxf(path: str, out_dir: str, log=print) -> dict:
     if interlaced:
         cmd += ['-flags', '+ildct', '-field_order', 'tt' if tff else 'bb']
     if audios:
-        cmd += ['-af', 'asetpts=PTS-STARTPTS', '-c:a', 'pcm_s24le']
+        # Each track from its In mark (`_gxf_sound_skip`) for exactly the
+        # picture's length: a K2 file holds whole blocks of sound, so it runs
+        # on past the Out mark (0.48 s on the K2's file; ffmpeg's own GXF
+        # pads to a block too).
+        skip, keep = _gxf_sound_trim(path, fill, audios[0])
+        chain = 'asetpts=N/SR/TB'
+        if keep:
+            chain += f',apad=whole_len={skip + keep},atrim=start_sample={skip}:end_sample={skip + keep}'
+        elif skip:
+            chain += f',atrim=start_sample={skip}'
+        cmd += ['-af', chain + ',asetpts=PTS-STARTPTS', '-c:a', 'pcm_s24le']
     cmd += ['-movflags', '+write_colr', out]
     _run_ffmpeg(cmd, check=True)
     frames = get_video_info(out).get('frame_count') or 0

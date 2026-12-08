@@ -7,7 +7,7 @@ All notable changes to MacHuna are documented here.
 ## Unreleased (for MacHuna 2.16.0)
 
 ### Added
-- **Grass Valley K2 GXF read (`extract_gxf`).** A K2 Summit / Solo GXF is unpacked into a ProRes 4444 at 10 bits with its second video track as the key (alpha), every sound track kept, frames, rate, interlace and field order as the source; a squeezed DVCPRO HD picture is stretched to square pixels horizontally only. Levels as the file says (unlabelled = video range; a full-range key's 4-1019 maps to clear-solid). Read only: MacHuna never writes GXF. Tests: `TestGxfRead` (7 cases, failed first).
+- **Grass Valley K2 GXF read (`extract_gxf`).** A K2 Summit / Solo GXF is unpacked into a ProRes 4444 at 10 bits with its second video track as the key (alpha), every sound track kept, frames, rate, interlace and field order as the source; a squeezed DVCPRO HD picture is stretched to square pixels horizontally only. Levels as the file says (unlabelled = video range; a full-range key's 4-1019 maps to clear-solid). Each sound track starts at the file's In mark and runs exactly as long as the picture: a K2 stores sound in 32,768-sample blocks on a grid, and the first block starts before the In mark (0.47 s on a K2's file, so ffmpeg alone plays it early). A damaged file says so in a sentence. Read only: MacHuna never writes GXF. Tests: `TestGxfRead` (10 cases, failed first).
 
 ## v1.24.2 — 2026-11-24
 
