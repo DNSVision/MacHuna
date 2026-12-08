@@ -4,6 +4,11 @@ All notable changes to MacHuna are documented here.
 
 ---
 
+## Unreleased (for MacHuna 2.16.0)
+
+### Added
+- **Grass Valley K2 GXF read (`extract_gxf`).** A K2 Summit / Solo GXF is unpacked into a ProRes 4444 at 10 bits with its second video track as the key (alpha), every sound track kept, frames, rate, interlace and field order as the source; a squeezed DVCPRO HD picture is stretched to square pixels horizontally only. Levels as the file says (unlabelled = video range; a full-range key's 4-1019 maps to clear-solid). Read only: MacHuna never writes GXF. Tests: `TestGxfRead` (7 cases, failed first).
+
 ## v1.24.2 — 2026-11-24
 
 **SCZ files are written about three times quicker.** MacHuna 2.13.0 pins it.

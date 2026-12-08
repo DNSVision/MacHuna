@@ -10480,3 +10480,137 @@ class TestDaysLogIsAppended(unittest.TestCase):
         self.assertIn('Standard: 1080p50', text)
         # Each batch says when it ran, so a day's batches can be told apart.
         self.assertEqual(len(re.findall(r'Time: \d\d:\d\d:\d\d', text)), 2)
+
+
+class TestGxfRead(unittest.TestCase):
+    """Grass Valley K2 Summit / Solo GXF read (David, 2026-12-08: "GXF to our
+    supported formats", never the other way). A K2 graphic is two video
+    tracks, the fill and its own key, plus mono sound tracks. `extract_gxf`
+    unpacks one into a ProRes 4444 with the key as alpha, so every route takes
+    it as any keyed clip. Levels as measured on a broadcaster's K2 files: an
+    unlabelled DVCPRO HD file is video range (key 16 clear, 235 solid); an
+    AVC-Intra file labelled full range keys from 4 to 1019. ffmpeg writes a
+    GXF with ONE video track only (and only PAL or NTSC), so the two-track
+    cases are built in MOV and MKV; the reading is the same ffmpeg demuxer
+    path."""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        cls.tmp = tempfile.mkdtemp(prefix='mh-gxf-')
+        ff = m._get_ffmpeg_path('ffmpeg')
+        run = lambda args: subprocess.run([ff, '-y', '-v', 'error'] + args, check=True,
+                                          stdin=subprocess.DEVNULL)
+        lavfi = lambda spec: ['-f', 'lavfi', '-i', spec]
+        sound = lavfi('sine=f=440:d=0.4:sample_rate=48000') + lavfi('sine=f=880:d=0.4:sample_rate=48000')
+        # Video range, unlabelled, interlaced top field first: the left half
+        # of the key solid (235), the right half clear (16).
+        cls.video_range = os.path.join(cls.tmp, 'Opening Show.mov')
+        run(lavfi('color=c=0xC04020:s=720x576:r=25:d=0.4')
+            + lavfi('color=c=white:s=360x576:r=25:d=0.4,pad=720:576:0:0:black') + sound
+            + ['-map', '0', '-map', '1', '-map', '2', '-map', '3',
+               '-c:v', 'mpeg2video', '-pix_fmt', 'yuv422p', '-flags', '+ildct+ilme', '-top', '1',
+               '-b:v', '30M', '-c:a', 'pcm_s16le', cls.video_range])
+        # Full range, labelled: the key's codes 4 (clear) and 1019 (solid),
+        # 10-bit, written exactly with FFV1.
+        cls.full_range = os.path.join(cls.tmp, 'Closing Show.mkv')
+        key = 'geq=lum=\'if(lt(X,240),1019,if(lt(X,480),64,4))\':cb=512:cr=512'
+        run(lavfi('color=c=0xE0C0A0:s=720x576:r=25:d=0.4')
+            + lavfi(f'color=c=black:s=720x576:r=25:d=0.4,format=yuv422p10le,{key},setparams=range=pc')
+            + ['-map', '0', '-map', '1', '-c:v', 'ffv1', '-pix_fmt', 'yuv422p10le',
+               '-color_range', 'pc', cls.full_range])
+        # The same colour written video range: the fill should come out the same.
+        cls.same_colour_video = os.path.join(cls.tmp, 'Closing Show video.mkv')
+        run(lavfi('color=c=0xE0C0A0:s=720x576:r=25:d=0.4')
+            + ['-c:v', 'ffv1', '-pix_fmt', 'yuv422p10le', '-color_range', 'tv', cls.same_colour_video])
+        # A real GXF, one video track (a full-frame graphic) and two sounds.
+        cls.one_track = os.path.join(cls.tmp, 'Coming Up.gxf')
+        run(lavfi('color=c=0x2080C0:s=720x576:r=25:d=0.4') + sound
+            + ['-map', '0', '-map', '1', '-map', '2', '-c:v', 'mpeg2video', '-pix_fmt', 'yuv422p',
+               '-flags', '+ildct+ilme', '-top', '1', '-b:v', '30M',
+               '-c:a', 'pcm_s16le', '-ar', '48000', cls.one_track])
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _plane(self, path, plane):
+        """One plane of the middle frame of `path`, as 16-bit values."""
+        import subprocess
+        out = subprocess.run([m._get_ffmpeg_path('ffmpeg'), '-v', 'error', '-i', path,
+                              '-vf', f'select=eq(n\\,5),extractplanes={plane},format=gray16le',
+                              '-frames:v', '1', '-f', 'rawvideo', '-'],
+                             capture_output=True, check=True, stdin=subprocess.DEVNULL).stdout
+        return np.frombuffer(out, '<u2').reshape(576, -1)
+
+    def test_video_range_key_becomes_the_alpha(self):
+        out = m.extract_gxf(self.video_range, os.path.join(self.tmp, 'a'), log=lambda *a: None)
+        self.assertEqual(os.path.basename(out['file']), 'Opening Show.mov')
+        self.assertTrue(out['key'])
+        alpha = self._plane(out['file'], 'a')
+        self.assertEqual(alpha[288, 100], 65535, 'key 235 is fully solid')
+        self.assertLess(alpha[288, 600], 300, 'key 16 is clear')
+        info = m.get_video_info(out['file'])
+        self.assertEqual(info['frame_count'], 10)
+        self.assertEqual(out['frames'], 10)
+        s = m._first_video_stream(out['file'])
+        self.assertEqual(s['codec_name'], 'prores')
+        # ProRes reads back "tb" for top field first; the engine takes tt and tb alike.
+        self.assertIn(s.get('field_order'), ('tt', 'tb'), 'interlaced, top field first, as the source')
+
+    def test_every_sound_track_is_kept(self):
+        import json, subprocess
+        out = m.extract_gxf(self.video_range, os.path.join(self.tmp, 'b'), log=lambda *a: None)
+        probe = json.loads(subprocess.run([m._get_ffmpeg_path('ffprobe'), '-v', 'quiet', '-of', 'json',
+                                           '-show_streams', '-select_streams', 'a', out['file']],
+                                          capture_output=True, text=True, check=True).stdout)
+        self.assertEqual([s['channels'] for s in probe['streams']], [1, 1])
+        # Track 1 left, track 2 right: the engine's dual-mono rule takes them.
+        self.assertTrue(m._is_dual_mono(m.get_video_info(out['file'])))
+
+    def test_full_range_key_from_4_to_1019(self):  # noqa: the key's three bands
+        out = m.extract_gxf(self.full_range, os.path.join(self.tmp, 'c'), log=lambda *a: None)
+        alpha = self._plane(out['file'], 'a')
+        self.assertEqual(alpha[288, 100], 65535, 'key 1019 is fully solid (ffmpeg\'s lut stops 10-bit at 1020)')
+        self.assertLess(alpha[288, 600], 300, 'key 4 is clear, not a faint veil')
+        # 64 is 60 codes above clear on a 4-1019 scale: about 6%, not the
+        # nothing it would be read as video range.
+        self.assertAlmostEqual(alpha[288, 360] / 65535, 60 / 1015, delta=0.01)
+
+    def test_full_range_fill_keeps_its_colour(self):
+        # Full range read as full: the red fill's Y in a video-range copy is
+        # where a video-range red is, not lifted or crushed.
+        full = m.extract_gxf(self.full_range, os.path.join(self.tmp, 'd'), log=lambda *a: None)
+        video = m.extract_gxf(self.same_colour_video, os.path.join(self.tmp, 'd2'), log=lambda *a: None)
+        for plane in 'yuv':
+            got = int(self._plane(full['file'], plane)[288, 100]) >> 6
+            want = int(self._plane(video['file'], plane)[288, 100]) >> 6
+            self.assertLess(abs(got - want), 4, f'{plane}: {got} against {want}')
+        # The source's own Y differs well from that, so the test can tell.
+        source = int(self._plane(self.full_range, 'y')[288, 100]) >> 6
+        video_y = int(self._plane(video['file'], 'y')[288, 100]) >> 6
+        self.assertGreater(abs(source - video_y), 20)
+
+    def test_one_video_track_is_a_fill_with_no_key(self):
+        out = m.extract_gxf(self.one_track, os.path.join(self.tmp, 'e'), log=lambda *a: None)
+        self.assertEqual(os.path.basename(out['file']), 'Coming Up.mov')
+        self.assertFalse(out['key'])
+        self.assertNotIn('a', m._first_video_stream(out['file'])['pix_fmt'].replace('yuv', ''),
+                         'no alpha: the engine treats it as a full-frame clip')
+        self.assertTrue(m.get_video_info(out['file']).get('has_audio'))
+
+    def test_a_damaged_file_says_so_plainly(self):
+        bad = os.path.join(self.tmp, 'Broken.gxf')
+        with open(bad, 'wb') as f:
+            f.write(b'not a gxf' * 20)
+        with self.assertRaises(ValueError) as said:
+            m.extract_gxf(bad, os.path.join(self.tmp, 'g'), log=lambda *a: None)
+        self.assertEqual(str(said.exception), 'Broken.gxf could not be read: it is damaged or not a GXF.')
+
+    def test_a_file_with_no_picture_is_refused(self):
+        import subprocess
+        wav = os.path.join(self.tmp, 'Sound only.mov')
+        subprocess.run([m._get_ffmpeg_path('ffmpeg'), '-y', '-v', 'error', '-f', 'lavfi', '-i',
+                        'sine=d=0.2', '-c:a', 'pcm_s16le', wav], check=True, stdin=subprocess.DEVNULL)
+        with self.assertRaises(ValueError):
+            m.extract_gxf(wav, os.path.join(self.tmp, 'f'), log=lambda *a: None)

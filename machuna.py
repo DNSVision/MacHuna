@@ -8161,6 +8161,144 @@ def extract_scz_clip(path: str, index: int, out_dir: str, log=print) -> dict:
     return {'files': files, 'first': files[0] if files else None, 'sound': sound}
 
 
+# ── Grass Valley K2 GXF read (David, 2026-12-08) ────────────────────────────
+# A K2 Summit / Solo graphic exported as GXF (SMPTE 360M): one video track as
+# the fill, a second as its own key, mono sound tracks and a timecode track.
+# Read only: GXF into the supported formats, never the other way (no K2 to
+# prove one on). Measured on a broadcaster's K2 files: DVCPRO HD 1440x1080
+# 8-bit, unlabelled, video range (key 16 clear, 235 solid, fill black 16);
+# AVC-Intra 1920x1080 10-bit labelled full range (key 4 clear, 1019 solid,
+# fill black 4); both 1080i25 top field first; sound as eight mono tracks,
+# the programme on tracks 1 and 2. ffmpeg's GXF reader reports "Error during
+# demuxing: Operation not permitted" at the end of every file and still
+# exits 0 with every frame read (checked on all fifteen files).
+
+def _gxf_streams(path: str) -> tuple:
+    """ffprobe's video and audio streams of `path`, in file order."""
+    import json
+    out = subprocess.run([_get_ffmpeg_path('ffprobe'), '-v', 'quiet', '-print_format', 'json',
+                          '-show_streams', path],
+                         capture_output=True, text=True, encoding='utf-8',
+                         stdin=subprocess.DEVNULL)
+    try:
+        streams = json.loads(out.stdout or '{}').get('streams', []) if out.returncode == 0 else None
+    except ValueError:
+        streams = None
+    if streams is None:
+        raise ValueError(f"{os.path.basename(path)} could not be read: it is damaged or not a GXF.")
+    return ([s for s in streams if s.get('codec_type') == 'video'],
+            [s for s in streams if s.get('codec_type') == 'audio'])
+
+
+def _gxf_first_frame(path: str) -> dict:
+    """The first decoded frame's own flags: GXF states no field order of its
+    own, so the frames say whether the clip is interlaced, and which field
+    comes first."""
+    import json
+    out = subprocess.run([_get_ffmpeg_path('ffprobe'), '-v', 'quiet', '-print_format', 'json',
+                          '-select_streams', 'v:0', '-read_intervals', '%+#1',
+                          '-show_entries', 'frame=interlaced_frame,top_field_first', path],
+                         capture_output=True, text=True, encoding='utf-8',
+                         stdin=subprocess.DEVNULL)
+    frames = json.loads(out.stdout or '{}').get('frames') or [{}]
+    return frames[0]
+
+
+def _gxf_bits(stream: dict) -> int:
+    fmt = stream.get('pix_fmt') or ''
+    return 10 if '10' in fmt else 12 if '12' in fmt else 8
+
+
+def _gxf_key_codes(stream: dict) -> tuple:
+    """(clear, solid) codes of a key track once taken to 10 bits: video range
+    (64, 940) unless the file says full; full range keeps SDI's protected
+    codes out (4, 1019), so a key that is clear at 4 gives no faint veil over
+    the whole picture."""
+    return (4, 1019) if stream.get('color_range') == 'pc' else (64, 940)
+
+
+def extract_gxf(path: str, out_dir: str, log=print) -> dict:
+    """Unpack a Grass Valley K2 GXF into `out_dir` as `<name>.mov`: ProRes
+    4444 at 10 bits with the second video track as its alpha (none when the
+    file has one video track), every sound track kept as it is, so every
+    MacHuna route, the player and the Key window take it as any keyed clip.
+    Kept as the source: frames, rate, interlace and field order. Only the
+    width changes, when the file is stored squeezed (DVCPRO HD's 1440x1080
+    shown 16:9): stretched to square pixels, a horizontal scale that never
+    mixes the two fields. Levels as the file says (`_gxf_key_codes`); the copy
+    is video range, labelled as the file (BT.709 when it says nothing). Returns {'file', 'key', 'frames', 'detail'}."""
+    from fractions import Fraction
+    videos, audios = _gxf_streams(path)
+    if not videos:
+        raise ValueError(f"{os.path.basename(path)} holds no picture.")
+    fill = videos[0]
+    key = videos[1] if len(videos) > 1 else None
+    w, h = int(fill.get('width') or 0), int(fill.get('height') or 0)
+    shape = (fill.get('sample_aspect_ratio') or '1:1').split(':')
+    sar = Fraction(int(shape[0]), int(shape[1])) if len(shape) == 2 and int(shape[0]) and int(shape[1]) \
+        else Fraction(1)
+    out_w = int(round(w * sar / 2)) * 2 if sar != 1 else w
+    rate = fill.get('r_frame_rate') or '25/1'
+    num, den = (int(x) for x in rate.split('/'))
+    flags = _gxf_first_frame(path)
+    interlaced = bool(flags.get('interlaced_frame'))
+    tff = bool(flags.get('top_field_first', 1))
+    in_range = 'pc' if fill.get('color_range') == 'pc' else 'tv'
+    shown = f"{out_w}x{h}" if out_w == w else f"{w}x{h} shown {out_w}x{h}"
+    scale = f'scale={out_w}:{h}:in_range={in_range}:out_range=tv:flags=lanczos'
+    times = f'settb={den}/{num},setpts=N'
+    if key is not None:
+        lo, hi = _gxf_key_codes(key)
+        key_range = 'pc' if key.get('color_range') == 'pc' else 'tv'
+        # The key is stretched and taken to 10 bits as a picture, in its own
+        # range, BEFORE its levels are set, and merged with nothing after it:
+        # a scale or depth change after the levels stopped a solid key at
+        # 1020 of 1023 (ffmpeg widens 8-bit alpha by shifting), and so did
+        # ffmpeg's lut filter, hence geq (both measured on a K2's files).
+        graph = (f'[0:v:0]{times},{scale},format=yuva444p10le[f];'
+                 f'[0:v:1]{times},scale={out_w}:{h}:in_range={key_range}:out_range={key_range}'
+                 f':flags=lanczos,format=yuv444p10le,extractplanes=y,'
+                 f"geq=lum='clip((lum(X\\,Y)-{lo})*1023/({hi}-{lo})\\,0\\,1023)'[k];"
+                 f'[f][k]alphamerge[v]')
+    else:
+        graph = f'[0:v:0]{times},{scale},format=yuv444p10le[v]'
+    # The copy's labels set on the frames themselves: given only to the
+    # encoder, a file that states no matrix (DVCPRO HD) was converted once
+    # more to match, and that conversion stopped a solid key at 1020 of 1023
+    # (measured). Unstated: BT.709 for HD, BT.601 (PAL) for SD.
+    known = lambda v: v if v and v not in ('unknown', 'reserved', 'unspecified') else None
+    matrix = known(fill.get('color_space')) or ('bt709' if h >= 720 else 'bt470bg')
+    prims = known(fill.get('color_primaries')) or ('bt709' if h >= 720 else 'bt470bg')
+    trc = known(fill.get('color_transfer')) or 'bt709'
+    labels = f',setparams=range=tv:colorspace={matrix}:color_primaries={prims}:color_trc={trc}'
+    graph = graph[:-3] + labels + ((',setfield=tff' if tff else ',setfield=bff') if interlaced else '') + '[v]'
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, Path(path).stem + '.mov')
+    cmd = [_get_ffmpeg_path('ffmpeg'), '-y', '-v', 'error', '-i', path,
+           '-filter_complex', graph, '-map', '[v]']
+    for i in range(len(audios)):
+        cmd += ['-map', f'0:a:{i}']
+    cmd += ['-c:v', 'prores_ks', '-profile:v', '4444',
+            '-pix_fmt', _prores_pix_fmt(key is None),
+            '-color_primaries', prims, '-color_trc', trc, '-colorspace', matrix,
+            '-color_range', 'tv', '-r', f'{num}/{den}']
+    if interlaced:
+        cmd += ['-flags', '+ildct', '-field_order', 'tt' if tff else 'bb']
+    if audios:
+        cmd += ['-af', 'asetpts=PTS-STARTPTS', '-c:a', 'pcm_s24le']
+    cmd += ['-movflags', '+write_colr', out]
+    _run_ffmpeg(cmd, check=True)
+    frames = get_video_info(out).get('frame_count') or 0
+    codec = {'h264': 'AVC-Intra', 'dvvideo': 'DVCPRO HD' if h >= 720 else 'DV',
+             'mpeg2video': 'MPEG-2'}.get(fill.get('codec_name'), (fill.get('codec_name') or '').upper())
+    scan = f"{'i' if interlaced else 'p'}{round(num / den, 2):g}"
+    detail = f"GXF · {codec} · {shown} {scan}{' · key' if key is not None else ''}"
+    log(f"  GXF: {os.path.basename(path)}: {frames} frame(s) unpacked"
+        f"{', with its key' if key is not None else ''}"
+        f"{f', {len(audios)} sound track(s)' if audios else ''}")
+    return {'file': out, 'key': key is not None, 'frames': frames, 'detail': detail}
+
+
 def solid_key_tga_folder(folder: str) -> int:
     """Ignore key on a TGA output (Swift decision 91, David: for every TGA
     output and SCZ): every frame's key made solid, the picture untouched."""
