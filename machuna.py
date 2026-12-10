@@ -44,7 +44,7 @@ try:
 except (ImportError, Exception):
     HAS_DND = False
 
-VERSION = "1.24.2"
+VERSION = "1.25.0"
 
 
 # Work folders in the system temp are named with this process (2.16.0, found

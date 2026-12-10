@@ -4,7 +4,9 @@ All notable changes to MacHuna are documented here.
 
 ---
 
-## Unreleased (for MacHuna 2.16.0)
+## v1.25.0 — for MacHuna 2.16.0 (built 2026-12-10, tagged at release)
+
+**Grass Valley K2 GXF read, and a killed conversion's work no longer left in the temp.** MacHuna 2.16.0 pins it.
 
 ### Fixed
 - **A conversion killed part way no longer leaves its work in the system temp for good.** End task, a crash or a power cut skipped the tidy, leaving fill.v210, key.v210 and audio.pcm behind (16.6 GB for a 30-second SWS; Windows never clears its temp, and two filled the M1's disk). Every engine work folder is now named `machuna-<pid>-` (`work_prefix`, `_work_folder`), and MacHuna's bridge removes, when it starts, those whose process has gone. Tests: `TestWorkFoldersNamed` (failed first).
