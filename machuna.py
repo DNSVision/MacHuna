@@ -46,6 +46,21 @@ except (ImportError, Exception):
 
 VERSION = "1.24.2"
 
+
+# Work folders in the system temp are named with this process (2.16.0, found
+# by the M1, 2026-12-01): a conversion killed part way (End task, a crash, a
+# power cut) left fill.v210, key.v210 and audio.pcm there, 16.6 GB for a
+# 30-second SWS, and Windows never clears its temp. The bridge, on start,
+# removes those whose process has gone (`_sweep_stopped_bridges`).
+def work_prefix(what: str = '') -> str:
+    """'machuna-<pid>-<what>': the start of every temp work name."""
+    return f"machuna-{os.getpid()}-{what}"
+
+
+def _work_folder(what: str = ''):
+    """A temp work folder, removed when done, named for the sweep."""
+    return tempfile.TemporaryDirectory(prefix=work_prefix(what))
+
 # ─────────────────────────────────────────────────────────────
 #  SWS format constants (reverse-engineered from binary analysis)
 # ─────────────────────────────────────────────────────────────
@@ -1271,7 +1286,7 @@ def convert_still(input_path: str, file_number: int, dest_dir: str,
     if video_standard in _interlaced_standards:
         log(f"  Note: still image stored as progressive data in an interlaced ({video_standard}) wrapper — normal for graphics.")
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         fill_raw = os.path.join(tmp, 'fill.v210')
         key_raw  = None
 
@@ -1363,7 +1378,7 @@ def _programme_audio_filter(info: dict, layout: str, left: str, right: str):
 def _track_channel0_24(input_path: str, track: int):
     """The first channel of one audio track, as signed 24-bit values at 48kHz.
     Decoded on its own, so no merge can reorder it."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         raw = os.path.join(tmp, f'track{track}.s32')
         result = _run_ffmpeg([_get_ffmpeg_path('ffmpeg'), '-y', '-v', 'error',
                               '-i', input_path, '-vn', '-map', f'0:a:{track}',
@@ -2344,7 +2359,7 @@ def convert_clip(input_path: str, file_number: int, dest_dir: str,
     will_include_audio = include_audio and info['has_audio']
     log(f"  Size: {w}x{h}  FPS: {fps:.2f}  Frames: {frame_count}  has_alpha={info['has_alpha']}{' (ignored)' if ignore_alpha and info['has_alpha'] else ''}  audio={info['has_audio']}{' (included)' if will_include_audio else ' (excluded)' if info['has_audio'] else ''}")
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         fill_raw   = os.path.join(tmp, 'fill.v210')
         actual_key = None
         audio_raw  = None
@@ -2708,7 +2723,7 @@ def _key_y10(key_path: str, key_files: Optional[list], n: int, width: int, heigh
     R = G = B; a coloured key counts by its BT.709 luma."""
     ffmpeg = _get_ffmpeg_path('ffmpeg')
     one = _key_loop(key_path, key_files) != ''
-    tmp = tempfile.mkdtemp(prefix='machuna-keyy-')
+    tmp = tempfile.mkdtemp(prefix=work_prefix('keyy-'))
     proc = None
     try:
         # Read at the key's own depth and scaled here: ffmpeg widening 8 bits
@@ -3124,7 +3139,7 @@ def save_key(kind: str, path: str, files: Optional[list], out: str, base: str,
     pixel shape. Returns {'path', 'frames'}. Nothing is ever written over."""
     if os.path.lexists(out):
         raise ValueError(f"{os.path.basename(out)} is already there.")
-    work = tempfile.mkdtemp(prefix='machuna-key-')
+    work = tempfile.mkdtemp(prefix=work_prefix('key-'))
     try:
         if key_path:
             merged = merge_separate_key(kind, path, files, key_path, key_files, work, log=log,
@@ -3371,7 +3386,7 @@ def convert_tga_sequence(tga_files: list, file_number: int, dest_dir: str,
     else:
         vf_tinterlace = None
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         # Numbered links to the frames, read as TGA explicitly. Letting ffmpeg
         # probe each file let a frame of solid dark grey (byte 9) be read as
         # CD+G graphics (2026-10-08). Same order and 25fps timing as before.
@@ -3668,7 +3683,7 @@ def convert_sws_to_sws(sws_path: str, file_number: int, dest_dir: str,
     else:
         stereo = _sws_stereo24(sws_path) if include_audio else None
     W, H = src.width, src.height
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         fill = os.path.join(tmp, 'fill.v210')
         key  = os.path.join(tmp, 'key.v210') if keep_key else None
         _copy_range(sws_path, src.data_offset, src.plane_size * n, fill)
@@ -4063,7 +4078,7 @@ def convert_clip_to_eif(input_path: str, dest_dir: str, log=print,
     clip_name = _eif_description(description, stem)
     dest_path = os.path.join(dest_dir, (out_name or stem) + '.eif')
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         fill_v210 = os.path.join(tmp, 'fill.v210')
         # A source not already at 25/50 is converted to the EIF rate so the
         # frames written match the fps in the header (Fix 14), the same frames
@@ -4287,7 +4302,7 @@ def convert_still_to_eif(input_path: str, dest_dir: str, out_name: str,
     no clear frames: either would make it a clip. None if cancelled."""
     log(f"Converting still to EIF: {os.path.basename(input_path)}")
     stem = Path(input_path).stem
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         read_path = input_path
         with Image.open(input_path) as img:
             wide = img.mode.startswith('I') and not input_path.lower().endswith('.png')
@@ -4646,7 +4661,7 @@ def convert_eif_to_sws(eif_path: str, file_number: int, dest_dir: str,
     plane_size = _EIF_PLANE_SIZE  # 1920×1080 v210
     row_bytes  = plane_size // 1080
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         fill_path = os.path.join(tmp, 'fill.v210')
         key_path  = os.path.join(tmp, 'key.v210')
         cache = {}
@@ -6850,7 +6865,7 @@ def _hula_convert_mov_to_tga(mov_path: str, dest_parent: str,
     else:
         # Interlaced: extract all frames to temp PNGs, then field-weave pairs.
         log(f"  Extracting frames from {os.path.basename(mov_path)} for field-weaving ({standard})...")
-        with tempfile.TemporaryDirectory() as tmp:
+        with _work_folder() as tmp:
             frame_pat = os.path.join(tmp, 'frame_%06d.png')
             cmd = [ffmpeg, '-y', '-i', mov_path, '-vsync', '0',
                    '-vf', ','.join(vf + ['format=rgba']),
@@ -7058,7 +7073,7 @@ def _source_stereo24(input_path: str):
     if _is_dual_mono(info):
         return _dual_mono_stereo24(input_path)
     audio_args, _ = _programme_audio_filter(info, 'stereo', 'c0', 'c1')
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         raw = os.path.join(tmp, 'audio.s32')
         result = _run_ffmpeg([_get_ffmpeg_path('ffmpeg'), '-y', '-v', 'error',
                               '-i', input_path, '-vn'] + audio_args + [
@@ -7397,7 +7412,7 @@ def _hula_convert_eif_to_mov(eif_path: str, dest_parent: str,
     stem = Path(eif_path).stem
     out_path = os.path.join(dest_parent, f"{out_name or stem}.mov")
     log(f"  {h.frame_count} frame(s) @ {h.fps:.0f}fps  clip: {h.clip_name or stem}")
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         raw_rgba = os.path.join(tmp, 'rgba_raw.rgba')
         log(f"  Decoding {h.frame_count} frame(s) to RGBA...")
         with open(eif_path, 'rb') as f_in, open(raw_rgba, 'wb') as f_out:
@@ -7474,7 +7489,7 @@ def convert_clip_to_mov(input_path: str, dest_dir: str, out_name: str, lut: dict
     os.makedirs(dest_dir, exist_ok=True)
     out_path = os.path.join(dest_dir, f"{out_name}.mov")
     part = _mov_part_path(dest_dir, out_name)
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         sound_in = []
         if sound:
             pcm = _sound_file_pcm24(sound, tmp, log)
@@ -7552,7 +7567,7 @@ def _mov_with_new_sound(input_path: str, info: dict, dest_dir: str, out_name: st
     os.makedirs(dest_dir, exist_ok=True)
     out_path = os.path.join(dest_dir, f"{out_name}.mov")
     part = _mov_part_path(dest_dir, out_name)
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         cmd = [ffmpeg, '-y', '-v', 'error', '-i', input_path]
         if sound_file:
             pcm = _sound_file_pcm24(sound_file, tmp, log)
@@ -7606,7 +7621,7 @@ def _mov_reencoded(input_path: str, info: dict, dest_dir: str, out_name: str,
     keep_vf, keep_args = _clip_keep_args(input_path)
     vf += keep_vf
     enc_tags += keep_args
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         cmd = [ffmpeg, '-y', '-v', 'error', '-i', input_path]
         if sound:
             pcm = _sound_file_pcm24(sound, tmp, log)
@@ -7675,7 +7690,7 @@ def convert_tga_seq_to_mov(tga_files: list, dest_dir: str, out_name: str,
     log(f"  {len(tga_files)} frame(s) @ {fps:g}fps → ProRes 4444"
         + (f" (out {out_fps:g}fps)" if out_fps != fps else ""))
     lutc = _lut_for(lut, log)
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         frames_in = _tga_input_args(tga_files, tmp, _fps_expr(fps))
         cmd = [ffmpeg, '-y'] + frames_in
         sound_in = []
@@ -7738,7 +7753,7 @@ def _hula_convert_mov(sws_path: str, dest_parent: str,
     fill_off = header.data_offset
     key_off  = header.data_offset + header.plane_size * header.frame_count
     out_path = os.path.join(dest_parent, f"{out_name or Path(sws_path).stem}.mov")
-    with tempfile.TemporaryDirectory() as tmp:
+    with _work_folder() as tmp:
         raw_rgba = os.path.join(tmp, 'rgba_raw.rgba')
         log(f"  Decoding {header.frame_count} frame(s) to RGBA...")
         with open_sws(sws_path) as f_in, open(raw_rgba, 'wb') as f_out:
@@ -7802,7 +7817,7 @@ def _fit_tga_folder_to_show(folder: str, target: str, clip_name, src_fps: float,
         parity = 'bff' if field_order == 'BFF' else 'tff'
         vf, _produced, _t = _i_to_p_plan(src_fps, show, parity=parity)
         files = [os.path.join(folder, n) for n in names]
-        with tempfile.TemporaryDirectory() as tmp:
+        with _work_folder() as tmp:
             made = os.path.join(tmp, 'out')
             os.makedirs(made)
             cmd = ([_get_ffmpeg_path('ffmpeg'), '-y'] + _tga_input_args(files, tmp, f'{src_fps:g}')
@@ -10396,7 +10411,7 @@ def launch_gui():
                         else:
                             out_dir = os.path.join(d, cn_i if is_sony else base)
                             os.makedirs(out_dir, exist_ok=True)
-                            with tempfile.TemporaryDirectory() as tmp:
+                            with _work_folder() as tmp:
                                 out_pattern = os.path.join(out_dir, f'{cn_i}%04d.tga' if is_sony else '%04d.tga')
                                 cmd = [ffmpeg, '-y'] + _tga_input_args(tga_files, tmp)
                                 if vf:

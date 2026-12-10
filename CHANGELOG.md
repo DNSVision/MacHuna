@@ -6,6 +6,9 @@ All notable changes to MacHuna are documented here.
 
 ## Unreleased (for MacHuna 2.16.0)
 
+### Fixed
+- **A conversion killed part way no longer leaves its work in the system temp for good.** End task, a crash or a power cut skipped the tidy, leaving fill.v210, key.v210 and audio.pcm behind (16.6 GB for a 30-second SWS; Windows never clears its temp, and two filled the M1's disk). Every engine work folder is now named `machuna-<pid>-` (`work_prefix`, `_work_folder`), and MacHuna's bridge removes, when it starts, those whose process has gone. Tests: `TestWorkFoldersNamed` (failed first).
+
 ### Added
 - **Grass Valley K2 GXF read (`extract_gxf`).** A K2 Summit / Solo GXF is unpacked into a ProRes 4444 at 10 bits with its second video track as the key (alpha), every sound track kept, frames, rate, interlace and field order as the source; a squeezed DVCPRO HD picture is stretched to square pixels horizontally only. Levels as the file says (unlabelled = video range; a full-range key's 4-1019 maps to clear-solid). Each sound track starts at the file's In mark and runs exactly as long as the picture: a K2 stores sound in 32,768-sample blocks on a grid, and the first block starts before the In mark (0.47 s on a K2's file, so ffmpeg alone plays it early). A damaged file says so in a sentence. Read only: MacHuna never writes GXF. Tests: `TestGxfRead` (10 cases, failed first).
 

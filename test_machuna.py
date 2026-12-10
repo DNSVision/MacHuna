@@ -10482,6 +10482,27 @@ class TestDaysLogIsAppended(unittest.TestCase):
         self.assertEqual(len(re.findall(r'Time: \d\d:\d\d:\d\d', text)), 2)
 
 
+class TestWorkFoldersNamed(unittest.TestCase):
+    """2.16.0 (the M1, 2026-12-01): a conversion killed part way left its work
+    in the system temp for good (16.6 GB for a 30-second SWS; Windows never
+    clears it). Every engine work folder is named machuna-<pid>-, so the
+    bridge can remove those whose process has gone."""
+
+    def test_a_work_folder_is_named_with_this_process(self):
+        with m._work_folder() as tmp:
+            self.assertTrue(os.path.basename(tmp).startswith(f"machuna-{os.getpid()}-"), tmp)
+            self.assertEqual(os.path.dirname(tmp), tempfile.gettempdir())
+        self.assertFalse(os.path.exists(tmp))
+        self.assertEqual(m.work_prefix("key-"), f"machuna-{os.getpid()}-key-")
+
+    def test_no_temp_work_without_the_name(self):
+        """Every temp folder or file the engine makes goes through work_prefix."""
+        src = Path(m.__file__).read_text(encoding="utf-8")
+        calls = re.findall(r"tempfile\.(?:TemporaryDirectory|mkdtemp|mkstemp|NamedTemporaryFile)\(([^)]*)\)", src)
+        bare = [c for c in calls if "work_prefix" not in c and "dir=" not in c]
+        self.assertEqual(bare, [], "temp work made without machuna-<pid>-")
+
+
 class TestGxfRead(unittest.TestCase):
     """Grass Valley K2 Summit / Solo GXF read (David, 2026-12-08: "GXF to our
     supported formats", never the other way). A K2 graphic is two video
