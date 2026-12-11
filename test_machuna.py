@@ -4511,6 +4511,31 @@ class TestSameFormatMov(unittest.TestCase):
         self.assertIn('nothing to change', str(cm.exception))
         self.assertFalse(os.path.exists(d) and os.listdir(d))
 
+    def test_an_unpacked_gxf_with_nothing_changed_is_copied_whole(self):
+        # 2.16.0 rc2 (David's PC test): a .gxf's unpacked copy is MacHuna's,
+        # not the user's, so its first MOV is a real conversion, not "nothing
+        # to change". Picture, key and its own sound copied as they are.
+        import numpy as np
+        src = self.mov._clip('G.mov', self.mov.SDR)
+        lines = []
+        out = m.convert_clip_to_mov(src, os.path.join(self.tmp, 'g1'), 'G', lut=None,
+                                    from_unpacked=True, log=lines.append)
+        self.assertEqual(os.path.basename(out), 'G.mov')
+        np.testing.assert_array_equal(self.mov._frames(out), self.mov._frames(src))
+        a_in, a_out = self._audio(src), self._audio(out)
+        self.assertTrue(a_out, 'its own sound was lost')
+        self.assertEqual([(s['codec_name'], s.get('channels')) for s in a_out],
+                         [(s['codec_name'], s.get('channels')) for s in a_in])
+        self.assertTrue(any('picture copied' in l for l in lines), lines)
+
+    def test_an_unpacked_gxf_without_sound_is_copied_too(self):
+        import numpy as np
+        src = self.mov._clip('H.mov', self.mov.SDR, sound=False)
+        out = m.convert_clip_to_mov(src, os.path.join(self.tmp, 'g2'), 'H', lut=None,
+                                    include_audio=False, from_unpacked=True, log=lambda *a: None)
+        np.testing.assert_array_equal(self.mov._frames(out), self.mov._frames(src))
+        self.assertFalse(self._audio(out))
+
 
 class TestClipToMovKeepsTheClip(unittest.TestCase):
     """Found by the 2.12.0 review (2026-11-16): a clip to MOV through HDR lost

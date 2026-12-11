@@ -44,7 +44,7 @@ try:
 except (ImportError, Exception):
     HAS_DND = False
 
-VERSION = "1.25.0"
+VERSION = "1.25.1"
 
 
 # Work folders in the system temp are named with this process (2.16.0, found
@@ -7451,7 +7451,8 @@ def _hula_convert_eif_to_mov(eif_path: str, dest_parent: str,
 def convert_clip_to_mov(input_path: str, dest_dir: str, out_name: str, lut: dict,
                         include_audio: bool = True, sound_file: str = None,
                         clear_frames: str = None, no_alpha: bool = False,
-                        key_changed: bool = False, log=print) -> str:
+                        key_changed: bool = False, from_unpacked: bool = False,
+                        log=print) -> str:
     """A clip to a ProRes 4444 MOV through an HDR LUT or MacHuna's own HDR to
     SDR (Mac 2.12.0, Swift decision 79). Only the colour changes: the clip
     keeps its size, rate, frames (an interlaced clip stays as it is), key and
@@ -7465,7 +7466,11 @@ def convert_clip_to_mov(input_path: str, dest_dir: str, out_name: str, lut: dict
     starts0, ends0 = _clear_counts(clear_frames)
     sound_same = sound_file is None and (include_audio or not info.get('has_audio'))
     alpha_same = not (no_alpha and info.get('has_alpha'))
-    if not lut and not starts0 and not ends0 and sound_same and alpha_same and not key_changed:
+    # `from_unpacked` (2.16.0 rc2, David's PC test): the input is MacHuna's
+    # own unpacked copy of a K2 .gxf, not a MOV the user has, so its first
+    # MOV is a real conversion: copied as it is, never "nothing to change".
+    if not lut and not starts0 and not ends0 and sound_same and alpha_same and not key_changed \
+            and not from_unpacked:
         raise ValueError(f"{os.path.basename(input_path)}: nothing to change. It is already a "
                          f"QuickTime MOV and no setting changes it, so nothing was written.")
     if not lut and not starts0 and not ends0 and alpha_same and not key_changed:
@@ -7573,11 +7578,15 @@ def _mov_with_new_sound(input_path: str, info: dict, dest_dir: str, out_name: st
             pcm = _sound_file_pcm24(sound_file, tmp, log)
             cmd += ['-f', 's32le', '-ar', str(EAF_SAMPLE_RATE), '-ac', '2', '-i', pcm,
                     '-map', '0:v:0', '-map', '1:a', '-c:a', 'pcm_s24le']
+        elif include_audio and info.get('has_audio'):
+            # An unpacked .gxf with nothing changed: its own sound, as it is.
+            cmd += ['-map', '0:v:0', '-map', '0:a', '-c:a', 'copy']
         else:
             cmd += ['-map', '0:v:0', '-an']
         cmd += ['-c:v', 'copy', part]
         log(f"  Clip to MOV: {os.path.basename(input_path)}, picture copied, "
-            + (f"sound: {os.path.basename(sound_file)}" if sound_file else "sound removed"))
+            + (f"sound: {os.path.basename(sound_file)}" if sound_file
+               else "its own sound" if include_audio and info.get('has_audio') else "sound removed"))
         try:
             _check_stop()
             _run_ffmpeg(cmd, check=True)

@@ -4,6 +4,13 @@ All notable changes to MacHuna are documented here.
 
 ---
 
+## v1.25.1 — for MacHuna 2.16.0 rc2 (2026-12-11)
+
+**A K2 GXF converts to QuickTime MOV.** MacHuna 2.16.0 pins it.
+
+### Fixed
+- **A GXF to QuickTime MOV with nothing else chosen was refused as "nothing to change".** Its clip is MacHuna's unpacked copy, a MOV, so decision 80's same-format rule took it for the user's own MOV (found in David's PC test of 2.16.0 rc1; the Mac does the same). `convert_clip_to_mov(from_unpacked=True)` now writes it: picture and key copied as they are, with the clip's own sound, not re-encoded. Tests: `TestSameFormatMov`, two cases (failed first).
+
 ## v1.25.0 — for MacHuna 2.16.0 (built 2026-12-10, tagged at release)
 
 **Grass Valley K2 GXF read, and a killed conversion's work no longer left in the temp.** MacHuna 2.16.0 pins it.
